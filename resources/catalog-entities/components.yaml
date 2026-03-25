@@ -6,20 +6,6 @@ metadata:
     backstage.io/kubernetes-id: developer-hub
 data:
   components.yaml: |
-    apiVersion: backstage.io/v1alpha1
-    kind: Component
-    metadata:
-      name: developer-hub
-      description: List of resources deployed to openshift to be viewed through the kubernetes and topology plugins
-      annotations:
-        backstage.io/kubernetes-id: developer-hub
-        tekton.dev/cicd: "true"
-    spec:
-      type: service
-      system: integrations
-      lifecycle: qa
-      owner: fantastic-four
-    ---
     # Demo Component 1: RHDH itself — scanned by the initial Lighthouse audit job.
     # The lighthouse.io/website-url annotation tells the plugin which URL's audit
     # history to display on the Overview page.

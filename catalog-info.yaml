@@ -1,0 +1,31 @@
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: rhdh-test-instance
+  title: RHDH Test Instance
+  description: |
+    The rhdh-test-instance repository provides a batteries-included environment for
+    testing and demonstrating Red Hat Developer Hub (RHDH) plugin integrations.
+    It deploys RHDH onto an OpenShift cluster and automatically configures a
+    selection of plugins so engineers can explore their capabilities without
+    manual setup.
+  annotations:
+    backstage.io/techdocs-ref: dir:.
+    backstage.io/kubernetes-id: rhdh-test-instance
+    backstage.io/source-location: url:https://github.com/redhat-developer/rhdh-test-instance
+    github.com/project-slug: redhat-developer/rhdh-test-instance
+  tags:
+    - demo
+    - techdocs
+    - rhdh
+  links:
+    - url: https://github.com/redhat-developer/rhdh-test-instance
+      title: GitHub Repository
+      icon: github
+    - url: https://docs.redhat.com/en/documentation/red_hat_developer_hub
+      title: RHDH Documentation
+      icon: docs
+spec:
+  type: service
+  lifecycle: experimental
+  owner: group:default/guardians-of-the-galaxy

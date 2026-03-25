@@ -25,6 +25,9 @@ catalog:
   rules:
     - allow: [API, Component, User, Group, Location, Resource, System, Template]
   locations:
+    # TODO: update this whenever the branch gets merged
+    - type: url
+      target: https://github.com/PatAKnight/rhdh-test-instance/blob/add-some-plugins/catalog-info.yaml
     - type: url
       target: https://github.com/redhat-developer/rhdh/blob/main/catalog-entities/all.yaml
     - type: url

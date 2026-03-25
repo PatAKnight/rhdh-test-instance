@@ -6,7 +6,7 @@ metadata:
     app.openshift.io/vcs-uri: 'https://github.com/janus-idp/backstage-showcase'
     app.openshift.io/vcs-ref: main
   labels:
-    backstage.io/kubernetes-id: developer-hub
+    backstage.io/kubernetes-id: rhdh-test-instance
     app.openshift.io/runtime: nodejs
     app.kubernetes.io/part-of: rhdh-start-scripts
 
@@ -19,7 +19,7 @@ spec:
     metadata:
       labels:
         app: backstage-app
-        backstage.io/kubernetes-id: developer-hub
+        backstage.io/kubernetes-id: rhdh-test-instance
     spec:
       containers:
         - name: alpine
