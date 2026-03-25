@@ -1,0 +1,961 @@
+---
+description: Generate scaffolding for new RHDH plugin integrations
+globs:
+  - scripts/plugins/config-*-plugin*.sh
+  - resources/**/
+  - docs/*.md
+  - scripts/config-plugins.sh
+---
+
+# RHDH Plugin Scaffolding Guide
+
+When adding support for a new plugin to this repository, generate ALL of the following components.
+
+---
+
+## IMPORTANT: Security - Never Commit Secrets
+
+**DO NOT include actual secret values in any generated files.**
+
+When working with secrets:
+
+- Use **placeholder values only** (e.g., `''`, `<PLACEHOLDER>`, `changeme`)
+- Secret templates should contain empty strings or obvious placeholders
+- Actual credentials belong in `.env` (gitignored) or user-created `.local.yaml` files
+- Never hardcode tokens, passwords, API keys, or URLs containing credentials
+
+Examples of what NOT to generate:
+
+```yaml
+# BAD - actual values
+GITHUB_TOKEN: 'ghp_xxxxxxxxxxxxxxxxxxxx'
+API_KEY: 'sk-1234567890abcdef'
+```
+
+```yaml
+# GOOD - placeholders only
+GITHUB_TOKEN: ''
+API_KEY: '<PLACEHOLDER>'
+```
+
+---
+
+## IMPORTANT: Prefer Helm/Plain Manifests Over Operators
+
+The repo currently targets OpenShift exclusively and OpenShift-specific constructs (Routes, `oc` CLI, OLM operators) are used where appropriate. However, portability to other Kubernetes distributions (GKE, AKS, EKS) is a potential future requirement, so the goal is to **minimize unnecessary OpenShift coupling** to reduce the migration surface — not to avoid OpenShift specifics entirely.
+
+**Guidance:**
+
+- Use Bitnami Helm charts or community Helm charts wherever available (e.g., `sonatype/nexus-repository-manager`, `argo/argo-cd`)
+- Use plain Deployment/Service/PVC/Route manifests when no suitable chart exists
+- Use OLM operator subscriptions **only** when no reasonable Helm/plain alternative exists (e.g., OCM/ACM which is inherently OpenShift-specific)
+- When an operator is necessary, document the reason explicitly in the script header
+- **New plugin work should be validated against the Helm path first.** The Operator deployment path (`operator/deploy.sh`) is a secondary concern.
+
+**Examples:**
+
+- Nexus → Helm (sonatype/nexus-repository-manager) ✅
+- ArgoCD → Helm (argo/argo-cd) ✅
+- Keycloak → Helm (Bitnami) ✅
+- Lighthouse → plain manifests ✅
+- OCM → OLM operator (no alternative, OpenShift-specific) — acceptable exception
+
+**Routes:**
+
+OpenShift Routes are acceptable for external service exposure (no portable alternative), but back-end communication within the cluster should use the in-cluster service URL (`http://<service>.<namespace>.svc.cluster.local:<port>`).
+
+---
+
+## IMPORTANT: Frontend vs Backend Plugins
+
+When scaffolding plugins, understand whether the plugin is frontend or backend, as this affects configuration:
+
+### Backend Plugins
+
+- Run on the RHDH backend server
+- Configured via `app-config.yaml` or environment variables
+- Example: `@backstage-community/plugin-3scale-backend`
+
+**Configuration Pattern:**
+
+```yaml
+# In app-config.yaml
+threeScaleApiEntity:
+  baseUrl: ${THREESCALE_BASE_URL}
+  accessToken: ${THREESCALE_ACCESS_TOKEN}
+```
+
+### Frontend Plugins
+
+- Run in the user's browser
+- Example: `@backstage-community/plugin-nexus-repository-manager`, `@backstage-community/plugin-github-issues`
+
+**The configuration approach depends on how the plugin communicates with its backing service.** Always check the plugin's documentation before scaffolding — there are four distinct patterns:
+
+#### Option A: Backend-powered frontend (frontend + backend plugin pair)
+
+Use when the plugin ships **both a frontend and a backend plugin**. The backend plugin runs on the RHDH server and owns all API communication with the service. The frontend only talks to the RHDH backend — no proxy or direct browser calls to the external service.
+
+**All config goes in the plugin's `dynamic-plugins.yaml` overlay via `pluginConfig`** — do NOT add plugin-specific config to `app-config-rhdh.yaml`. The `pluginConfig` block is merged into the app config at runtime for that plugin only, keeping `app-config-rhdh.yaml` clean.
+
+Examples:
+
+- **SonarQube** (`@backstage-community/plugin-sonarqube` + `plugin-sonarqube-backend`):
+  ```yaml
+  # resources/sonarqube/dynamic-plugins.yaml
+  - package: '...plugin-sonarqube...'
+    disabled: false
+    pluginConfig:
+      sonarqube:
+        baseUrl: ${SONARQUBE_URL}
+        instanceKey: default
+        apiKey: ${SONARQUBE_TOKEN}
+        authType: Bearer
+  - package: '...plugin-sonarqube-backend...'
+    disabled: false
+    pluginConfig:
+      sonarqube:
+        baseUrl: ${SONARQUBE_URL}
+        instanceKey: default
+        apiKey: ${SONARQUBE_TOKEN}
+  ```
+- **ArgoCD** (`@backstage-community/plugin-argocd` + `plugin-argocd-backend`):
+  ```yaml
+  # resources/argocd/dynamic-plugins.yaml
+  - package: '...plugin-argocd-backend...'
+    disabled: false
+    pluginConfig:
+      argocd:
+        appLocatorMethods:
+          - type: config
+            instances:
+              - name: default
+                url: ${ARGOCD_INSTANCE_URL}
+                token: ${ARGOCD_AUTH_TOKEN}
+  ```
+
+Secrets (`SONARQUBE_URL`, `ARGOCD_AUTH_TOKEN`, etc.) are patched into `rhdh-secrets` by `config_secrets_for_<plugin>_plugins` as usual, and referenced via `${VAR}` substitution in the overlay.
+
+#### Option B: Proxy-based frontend (no backend plugin)
+
+Use when the plugin is **frontend-only** and makes API calls that must be routed through the RHDH proxy layer. The proxy keeps credentials server-side and handles CORS.
+
+The preferred pattern is to proxy through the RHDH backend to the service's HTTPS Route:
+
+```yaml
+# resources/<plugin>/dynamic-plugins.yaml  (bare list — no wrapper)
+- package: '...'
+  disabled: false
+  pluginConfig:
+    dynamicPlugins:
+      frontend:
+        plugin.name:
+          mountPoints: [...]
+    proxy:
+      endpoints:
+        '/plugin-api-path':
+          target: 'https://${PLUGIN_URL}'
+          headers:
+            Authorization: 'Basic ${PLUGIN_AUTH_HEADER}'
+          changeOrigin: true
+          secure: true
+```
+
+The `PLUGIN_AUTH_HEADER` is a Base64-encoded `username:password` string generated in `config_secrets_for_<plugin>_plugins` and stored in `rhdh-secrets`.
+
+Examples:
+
+- **Nexus** — proxies to the Nexus HTTPS Route with a Basic auth header
+- **Jira** (roadieHQ `@roadiehq/backstage-plugin-jira`) — proxies to a Jira instance URL with a Bearer/Basic token:
+  ```yaml
+  proxy:
+    endpoints:
+      '/jira/api':
+        target: ${JIRA_URL}
+        headers:
+          Authorization: ${JIRA_TOKEN}
+          X-Atlassian-Token: 'no-check'
+          User-Agent: 'AnyRandomString'
+  jira:
+    proxyPath: /jira/api
+  ```
+
+#### Option C: Integration/auth-based (external SaaS or platform services)
+
+Use when the plugin relies on an existing **Backstage integration or auth provider** already configured in `app-config-rhdh.yaml` (e.g., GitHub integration, GitLab integration). No proxy and no backend plugin config needed — the plugin reads data through Backstage's integrations layer using tokens already present.
+
+Examples:
+
+- `@backstage-community/plugin-github-issues` — uses the GitHub integration (token + API URL from `app-config-rhdh.yaml`)
+- GitHub PR, GitHub Insights, GitHub Actions plugins — same pattern
+
+For these plugins the `dynamic-plugins.yaml` overlay contains only the frontend mount config — no `proxy:` or `pluginConfig:` block beyond the mount points:
+
+```yaml
+- package: '...'
+  disabled: false
+  pluginConfig:
+    dynamicPlugins:
+      frontend:
+        plugin.name:
+          mountPoints: [...]
+          # No proxy block — uses existing GitHub/platform integration
+```
+
+Any required credentials (e.g., `GITHUB_TOKEN`) are already in `rhdh-secrets` from the base integration setup, not added by the plugin script.
+
+**⚠️ Case-by-case evaluation required:** Multiple plugins that share the same integration config key (e.g., `integrations.github`) can conflict if the key is specified more than once — Backstage will throw a config error. Until there are enough examples to establish a reliable pattern, integration/auth-based plugins must be evaluated individually to determine whether their config already exists in `app-config-rhdh.yaml` or needs to be added, and whether adding it would duplicate a key another plugin already provides.
+
+#### Option D: RHDH Backend Proxy Exception (Lighthouse-style)
+
+A small number of plugins perform **pure browser-side fetch calls** that cannot be intercepted by the standard proxy configuration. When a plugin's frontend hits TLS certificate trust errors against OpenShift's self-signed cluster certs and no workaround exists within the plugin's own configuration, route through the RHDH backend instead:
+
+1. Set `PLUGIN_SVC_URL` to the **in-cluster HTTP service URL** (no TLS needed on the internal network)
+2. Set `PLUGIN_URL` (used as `baseUrl`) to `${RHDH_BASE_URL}/api/proxy/<plugin>`
+3. Add a backend proxy endpoint in `config/app-config-rhdh.yaml`:
+
+```yaml
+backend:
+  proxy:
+    endpoints:
+      /<plugin>:
+        target: '${PLUGIN_SVC_URL}'
+        changeOrigin: true
+```
+
+The browser only communicates with RHDH (valid cert). RHDH proxies internally over HTTP. **This is an exception, not the default.** Lighthouse uses this pattern due to how its frontend component performs direct fetch calls to `baseUrl`.
+
+**When Scaffolding Frontend Plugins — Decision Flow:**
+
+1. Does the plugin ship a paired **backend plugin**? → **Option A** (app-config in overlay, no proxy)
+2. Is it a **frontend-only plugin** calling a self-hosted service? → **Option B** (proxy to HTTPS Route)
+3. Does it use an existing **Backstage integration** (GitHub, GitLab, etc.)? → **Option C** (no proxy, no extra config)
+4. Does it make **direct browser fetches** that fail against OpenShift TLS? → **Option D** (Lighthouse exception)
+
+Always read the plugin's README before deciding — the documentation will show whether it expects a `proxy:` block, an `app-config` section, or an existing integration.
+
+---
+
+## 1. Documentation (`docs/<plugin-name>.md`)
+
+Create documentation following the template at `docs/plugin-template.md`. Include:
+
+- **Description**: What the plugin does and why it's useful
+- **Manual Setup**: Step-by-step instructions for manual configuration
+- **Automatic Setup**: How to use the scripts (both full deploy and standalone)
+- **Demo**: Verification steps to confirm the plugin is working
+- **Related Files**: Links to scripts, resources, and auth files
+
+Example structure:
+
+```markdown
+# Plugin: `<package-name>`
+
+## Description
+
+<What this plugin enables and its key features>
+
+## How to Configure
+
+### Manual Setup
+
+1. <Step 1>
+2. <Step 2>
+   ...
+
+### Automatic Setup
+
+#### Everything
+
+Requires the `<package-name>` to be set to `disabled: false` in
+`resources/<plugin-name>/dynamic-plugins.yaml`.
+
+**Run:**
+
+```bash
+./deploy.sh
+```
+
+#### Just the Integration
+
+./scripts/plugins/config-<plugin-name>-plugin.sh
+
+## Demo
+
+<Steps to verify the plugin works>
+
+## Related Files
+
+- `/scripts/plugins/config-<plugin-name>-plugin.sh`
+- `/resources/<plugin-name>/`
+```
+
+---
+
+## 2. Configuration Script (`scripts/plugins/config-<plugin-name>-plugin.sh`)
+
+Scripts live in `scripts/plugins/` (not directly in `scripts/`). They define a fixed set of functions that `scripts/config-plugins.sh` calls by name in **round-robin order** across all enabled plugins.
+
+### Function Naming and Responsibilities
+
+| Function                              | Purpose                                                                                            |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `deploy_<plugin>`                     | Apply infrastructure (Helm install, manifests). Must be **fast — no waiting, no polling**.         |
+| `config_secrets_for_<plugin>_plugins` | Poll for readiness internally, then patch `rhdh-secrets` and call `_append_plugin_dynamic_config`. |
+| `apply_<plugin>_labels`               | Apply `backstage.io/kubernetes-id` labels to resources for the Kubernetes plugin.                  |
+| `run_<plugin>_initial_scan`           | Submit demo data jobs — **fire-and-forget, do NOT wait for completion**.                           |
+| `uninstall_<plugin>`                  | Delete all plugin-owned resources including PVCs. Catalog entities are NOT deleted here.           |
+
+**Round-Robin Design Rules:**
+
+- `deploy_<plugin>` must apply resources and return immediately — no `oc wait`, no polling
+- `config_secrets_for_<plugin>_plugins` polls for readiness at its own start; by the time it runs, other plugins' `deploy_*` steps have already executed in parallel turns
+- `run_<plugin>_initial_scan` submits jobs and returns immediately — never wait for job completion
+
+### Script Template
+
+```bash
+#!/bin/bash
+
+# =============================================================================
+# <Plugin Name> Plugin Configuration
+# =============================================================================
+# This script deploys and configures resources required for the <plugin> plugin.
+#
+# Deployment method: Helm (<chart-name>) / plain manifests
+#
+# Functions are structured for round-robin execution:
+#   1. deploy_<plugin>                     — Helm install + Route creation (quick)
+#   2. config_secrets_for_<plugin>_plugins — Wait for readiness, patch rhdh-secrets,
+#                                            append dynamic-plugins overlay
+#   3. apply_<plugin>_labels              — Label resources for the K8s plugin
+#   4. run_<plugin>_initial_scan          — Submit demo data job (fire-and-forget)
+# =============================================================================
+
+deploy_<plugin>() {
+  echo "Deploying <plugin> via Helm..."
+  helm repo add <repo-name> <repo-url> 2>/dev/null || true
+  helm repo update <repo-name>
+
+  helm upgrade --install <release-name> <repo-name>/<chart-name> \
+    --namespace="${NAMESPACE}" \
+    --set key=value
+
+  # Create an edge-TLS Route for external access
+  oc create route edge <plugin>-route \
+    --service=<service-name> \
+    --port=<port> \
+    --insecure-policy=Redirect \
+    --namespace="${NAMESPACE}" 2>/dev/null || true
+}
+
+config_secrets_for_<plugin>_plugins() {
+  echo "Configuring secrets for <plugin> plugin..."
+
+  # Wait for the <plugin> deployment to become ready
+  echo "Waiting for <plugin> to become ready..."
+  SECONDS=0
+  while true; do
+    READY=$(oc get deployment <deployment-name> --namespace="${NAMESPACE}" \
+      -o jsonpath='{.status.readyReplicas}' 2>/dev/null)
+
+    if [[ "${READY:-0}" -ge 1 ]]; then
+      echo "<plugin> is ready!"
+      break
+    fi
+
+    if [[ $SECONDS -ge ${TIMEOUT:-300} ]]; then
+      echo "Warning: Timeout waiting for <plugin> to become ready — continuing anyway."
+      break
+    fi
+
+    echo "<plugin> not ready yet (readyReplicas=${READY:-0}). Retrying in ${INTERVAL:-15}s..."
+    sleep "${INTERVAL:-15}"
+  done
+
+  # Retrieve dynamic values (URL, credentials, etc.)
+  PLUGIN_URL=$(oc get route <plugin>-route --namespace="${NAMESPACE}" \
+    -o jsonpath='{.spec.host}' 2>/dev/null)
+
+  if [[ -z "$PLUGIN_URL" ]]; then
+    echo "Warning: Could not retrieve <plugin> URL from route."
+  fi
+
+  # Generate Base64-encoded auth header (for frontend proxy plugins)
+  PLUGIN_AUTH_HEADER=$(echo -n "<username>:<password>" | base64 -w 0)
+
+  # Patch the shared rhdh-secrets Secret
+  oc patch secret rhdh-secrets -n "${NAMESPACE}" --type=merge -p \
+    "$(jq -n \
+      --arg url    "${PLUGIN_URL}" \
+      --arg header "${PLUGIN_AUTH_HEADER}" \
+      '{"stringData":{"PLUGIN_URL":$url,"PLUGIN_AUTH_HEADER":$header}}')"
+
+  _append_plugin_dynamic_config "${PWD}/resources/<plugin>/dynamic-plugins.yaml" "<Plugin>"
+}
+
+apply_<plugin>_labels() {
+  echo "Applying Kubernetes labels for <plugin> resources..."
+
+  declare -A patterns=(
+    ["<resource-name-pattern>"]="backstage.io/kubernetes-id=<plugin-name>"
+  )
+
+  resource_types=("pods" "deployments" "replicasets" "services" "routes" "statefulsets")
+
+  for resource in "${resource_types[@]}"; do
+    for pattern in "${!patterns[@]}"; do
+      label="${patterns[$pattern]}"
+      oc get "$resource" -n "$NAMESPACE" --no-headers -o custom-columns=":metadata.name" 2>/dev/null \
+        | grep "$pattern" \
+        | xargs -I {} oc label "$resource" {} "$label" --overwrite -n "$NAMESPACE" 2>/dev/null || true
+    done
+  done
+
+  echo "Labels applied successfully!"
+}
+
+run_<plugin>_initial_scan() {
+  if [[ "${POPULATE_DEMO_DATA:-true}" == "false" ]]; then
+    echo "Demo data population disabled, skipping..."
+    return 0
+  fi
+
+  echo "Submitting <plugin> demo data job..."
+  oc apply -f "${PWD}/resources/<plugin>/populate-demo-data-job.yaml" --namespace="${NAMESPACE}"
+  echo "Demo data job submitted (running in background)."
+}
+
+uninstall_<plugin>() {
+  echo "Uninstalling <plugin>..."
+
+  # Delete demo data job
+  oc delete job <plugin>-populate-demo-data --namespace="${NAMESPACE}" 2>/dev/null || true
+
+  # Remove the Route
+  oc delete route <plugin>-route --namespace="${NAMESPACE}" 2>/dev/null || true
+
+  # Uninstall the Helm release
+  helm uninstall <release-name> --namespace="${NAMESPACE}" 2>/dev/null || true
+
+  # Helm does not delete PVCs from StatefulSet volumeClaimTemplates —
+  # delete explicitly to prevent conflicts on re-deploy.
+  oc delete pvc -n "${NAMESPACE}" \
+    -l "app.kubernetes.io/instance=<release-name>" 2>/dev/null || true
+
+  echo "<plugin> uninstalled!"
+}
+
+main() {
+  if [[ ! -f "${PWD}/.env" ]]; then
+    echo "Error: .env file not found. Copy .env.example to .env and fill in your values."
+    exit 1
+  fi
+  source "${PWD}/.env"
+
+  echo "=============================================="
+  echo "Configuring <Plugin> Plugin"
+  echo "=============================================="
+
+  deploy_<plugin>
+  config_secrets_for_<plugin>_plugins
+  apply_<plugin>_labels
+  run_<plugin>_initial_scan
+
+  echo ""
+  echo "=============================================="
+  echo "<Plugin> configuration complete!"
+  echo "=============================================="
+
+  exit "${OVERALL_RESULT:-0}"
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+  main
+fi
+```
+
+### Operator Exception Template
+
+Only use this when no Helm/plain alternative exists. Document the reason in the script header.
+
+```bash
+deploy_<plugin>() {
+  echo "Deploying <plugin> via OLM operator (no Helm/plain alternative available: <reason>)..."
+  oc apply -f "$PWD/resources/operators/<plugin>-subscription.yaml"
+
+  # No waiting here — readiness polling belongs in config_secrets_for_<plugin>_plugins
+}
+
+config_secrets_for_<plugin>_plugins() {
+  # Wait for operator CSV to reach Succeeded
+  SECONDS=0
+  while true; do
+    STATUS=$(oc get csv --namespace="${NAMESPACE}" | grep <operator-name> | awk '{print $NF}')
+    if [[ "$STATUS" == "Succeeded" ]]; then break; fi
+
+    if [[ $SECONDS -ge ${TIMEOUT:-300} ]]; then
+      echo "Warning: Timeout waiting for <plugin> operator — continuing anyway."
+      break
+    fi
+
+    echo "<plugin> operator not ready yet. Retrying in ${INTERVAL:-15}s..."
+    sleep "${INTERVAL:-15}"
+  done
+
+  # ... rest of secrets configuration ...
+}
+
+uninstall_<plugin>() {
+  oc delete -f "$PWD/resources/<plugin>/<resource>.yaml" --namespace="${NAMESPACE}" 2>/dev/null || true
+
+  OPERATOR=$(oc get csv --namespace="${NAMESPACE}" | grep <operator-name> | awk '{print $1}')
+  oc delete clusterserviceversion "$OPERATOR" --namespace="${NAMESPACE}" 2>/dev/null || true
+  oc delete sub <operator>-subscription --namespace="${NAMESPACE}" 2>/dev/null || true
+}
+```
+
+---
+
+## 3. Dynamic Plugins Overlay (`resources/<plugin-name>/dynamic-plugins.yaml`)
+
+Each plugin provides its own overlay as a **bare YAML list** (no `includes:` or `plugins:` wrapper). The `_append_plugin_dynamic_config` helper in `config-plugins.sh` handles indentation and merging under the `plugins:` key.
+
+```yaml
+# resources/<plugin>/dynamic-plugins.yaml — bare list, no wrapper
+- package: 'oci://ghcr.io/redhat-developer/rhdh-plugin-export-overlays/<plugin-package>:<version>!<plugin-package>'
+  disabled: false
+  pluginConfig:
+    dynamicPlugins:
+      frontend:
+        plugin.name:
+          mountPoints:
+            - mountPoint: entity.page.<view>/cards
+              importName: <ComponentName>
+              config:
+                layout:
+                  gridColumn: 1 / -1
+                if:
+                  anyOf:
+                    - is<PluginName>Available
+    proxy:
+      endpoints:
+        '/<plugin-api-path>':
+          target: 'https://${PLUGIN_URL}'
+          headers:
+            Authorization: 'Basic ${PLUGIN_AUTH_HEADER}'
+          changeOrigin: true
+          secure: true
+```
+
+The helper is called at the end of `config_secrets_for_<plugin>_plugins`:
+
+```bash
+_append_plugin_dynamic_config "${PWD}/resources/<plugin>/dynamic-plugins.yaml" "<Plugin>"
+```
+
+---
+
+## 4. Resource Files (`resources/<plugin-name>/`)
+
+Create resource manifests if the plugin requires additional cluster services:
+
+### Helm-based Services (Preferred)
+
+Deploy via `helm upgrade --install` in `deploy_<plugin>`. No separate subscription file needed. Create an OpenShift Route for external access:
+
+```bash
+# In deploy_<plugin>()
+helm repo add <repo> <url> 2>/dev/null || true
+helm upgrade --install <release> <repo>/<chart> \
+  --namespace="${NAMESPACE}" \
+  --set <overrides>
+
+oc create route edge <plugin>-route \
+  --service=<service-name> \
+  --port=<port> \
+  --insecure-policy=Redirect \
+  --namespace="${NAMESPACE}" 2>/dev/null || true
+```
+
+### Operator Subscription (Exception Only)
+
+Only when no Helm/plain alternative exists:
+
+```yaml
+# resources/operators/<plugin>-subscription.yaml
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: <plugin>-operator-subscription
+spec:
+  channel: stable
+  installPlanApproval: Automatic
+  name: <operator-name>
+  source: redhat-operators # or community-operators
+  sourceNamespace: openshift-marketplace
+```
+
+### Plugin-specific Resources (`resources/<plugin-name>/`)
+
+- ConfigMaps
+- Secrets (**templates with placeholders only** — never include actual credentials)
+- Extra Deployments/Services/PVCs not covered by the Helm chart
+
+**Important**: Only include resources for services that:
+
+- Can run without commercial licenses
+- Are suitable for demo/testing environments
+- Don't require external dependencies beyond the cluster
+
+### Demo Data and Test Resources
+
+**REQUIREMENT**: When adding a new plugin that deploys a service (repository manager, API gateway, etc.), you MUST include a demo data job to populate the service with realistic data.
+
+The job is **fire-and-forget** — submitted in `run_<plugin>_initial_scan` and never waited on.
+
+```yaml
+# resources/<plugin>/populate-demo-data-job.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: <plugin>-populate-demo-data
+spec:
+  template:
+    spec:
+      containers:
+        - name: populate
+          image: curlimages/curl:latest
+          command:
+            - /bin/sh
+            - -c
+            - |
+              # Wait for service to be ready
+              until curl -sf http://<service>.<namespace>.svc.cluster.local:<port>/health; do
+                echo "Waiting for <service>..."
+                sleep 5
+              done
+
+              # Upload/create test data via API
+              curl -X POST http://<service>.<namespace>.svc.cluster.local:<port>/api/...
+      restartPolicy: OnFailure
+```
+
+#### Examples by Plugin Type
+
+**Nexus Repository Manager:**
+
+- Maven artifacts (JARs with POM files), npm packages
+- Approach: Job using Nexus REST API
+
+**ArgoCD:**
+
+- Sample Application definitions pointing at public Git repositories
+- Approach: ArgoCD CLI in Job
+
+**Tekton:**
+
+- Sample Pipelines and PipelineRuns
+- Approach: Apply YAML manifests directly
+
+**Quay Registry:**
+
+- Sample container image pushes
+- Approach: Podman push from Job
+
+---
+
+## 5. Catalog Entities (`resources/catalog-entities/`)
+
+Catalog entities are **not owned by plugin scripts**. They live in `resources/catalog-entities/` and are applied unconditionally by `setup-resources.sh` regardless of which plugins are enabled. This keeps the catalog populated for browsing even when a backing service is not deployed.
+
+Entities are organized by Backstage kind — add new entities to the appropriate existing file:
+
+| File              | Entity Kind | Use For                               |
+| ----------------- | ----------- | ------------------------------------- |
+| `users.yaml`      | User        | User entities                         |
+| `components.yaml` | Component   | Services, applications                |
+| `operators.yaml`  | Resource    | Operators and their CRs               |
+| `resources.yaml`  | Resource    | Other infrastructure resources        |
+| `plugins.yaml`    | Location    | Links to upstream plugin catalog-info |
+
+**Never create per-plugin entity ConfigMaps in plugin scripts.** Add entities to the appropriate file in `resources/catalog-entities/`.
+
+### Component Entity Template
+
+Add to `resources/catalog-entities/components.yaml`:
+
+```yaml
+---
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: <plugin-service-name>
+  title: <Display Name>
+  description: <What this component provides>
+  annotations:
+    backstage.io/kubernetes-id: <plugin-name>
+    backstage.io/kubernetes-namespace: rhdh
+    # Plugin-specific annotations — CHECK PLUGIN DOCUMENTATION for correct names
+    # Example for Nexus:
+    # nexus-repository-manager/repository: maven-releases
+    # nexus-repository-manager/maven.group-id: com.example.demo
+  tags:
+    - demo
+    - <plugin>
+spec:
+  type: service
+  lifecycle: experimental
+  owner: group:default/guardians-of-the-galaxy # Use existing Keycloak team
+```
+
+### Operator/Resource Entity Template
+
+Add to `resources/catalog-entities/operators.yaml` or `resources.yaml`:
+
+```yaml
+---
+apiVersion: backstage.io/v1alpha1
+kind: Resource
+metadata:
+  name: <operator-name>
+  title: <Operator Display Name>
+  description: <What the operator does>
+  annotations:
+    backstage.io/kubernetes-id: <operator-name>
+    backstage.io/kubernetes-namespace: rhdh
+spec:
+  type: operator
+  owner: group:default/cluster-admins
+  dependsOn:
+    - resource:default/test-cluster
+```
+
+### Important Annotations
+
+- `backstage.io/kubernetes-id`: Must match the label applied in `apply_<plugin>_labels()`
+- `backstage.io/kubernetes-namespace`: Namespace where the resource is deployed
+
+### Relationships
+
+- `dependsOn`: Resources this entity requires (e.g., operator depends on cluster)
+- `dependencyOf`: Components/plugins that use this resource
+
+### Use Existing Keycloak Teams for Ownership
+
+Instead of creating new Group entities, use the teams already defined in Keycloak. This enables RBAC testing where different users see different components.
+
+**Available Keycloak Teams:**
+
+- `group:default/avengers`
+- `group:default/defenders`
+- `group:default/fantastic-four`
+- `group:default/guardians-of-the-galaxy`
+- `group:default/x-men`
+- `group:default/x-force`
+- `group:default/cluster-admins`
+
+**Vary team ownership** across demo components to enable RBAC testing. Do NOT create custom Group/System entities unless absolutely necessary.
+
+### Plugin Annotations: Always Verify
+
+**Always check the plugin's official documentation** for correct annotation names and formats. Wrong annotations will silently prevent the plugin from displaying data. The annotations in the scaffolding examples are illustrative only.
+
+---
+
+## 6. Register in `scripts/config-plugins.sh`
+
+Add the new plugin to two associative arrays:
+
+### CATEGORY_SETUP_FUNCTIONS
+
+```bash
+declare -A CATEGORY_SETUP_FUNCTIONS=(
+  # ... existing entries ...
+
+  [<CATEGORY_NAME>]="deploy_<plugin> config_secrets_for_<plugin>_plugins apply_<plugin>_labels run_<plugin>_initial_scan"
+)
+```
+
+The category key is the normalized plugin name (uppercase, hyphens to underscores). A user passing `--plugins my-plugin` or `my_plugin` or `MY_PLUGIN` will all resolve to the same key.
+
+Omit `run_<plugin>_initial_scan` if the plugin does not produce demo data.
+
+### CATEGORY_TEARDOWN_FUNCTIONS
+
+```bash
+declare -A CATEGORY_TEARDOWN_FUNCTIONS=(
+  # ... existing entries ...
+
+  [<CATEGORY_NAME>]="uninstall_<plugin>"
+)
+```
+
+---
+
+## 7. Secrets Management
+
+`rhdh-secrets` is a single shared Secret. It is created once by `setup-resources.sh` with all expected keys initialized to empty strings. Plugin scripts **only patch their own keys** — never recreate the secret.
+
+**Add new keys** to the initial `oc create secret` call in `setup-resources.sh`:
+
+```bash
+# In setup-resources.sh — add alongside existing keys
+oc create secret generic rhdh-secrets \
+  --namespace="${NAMESPACE}" \
+  --from-literal=EXISTING_KEY="" \
+  # ... existing keys ...
+  --from-literal=PLUGIN_URL="" \
+  --from-literal=PLUGIN_AUTH_HEADER="" \
+  --dry-run=client -o yaml | oc apply -f -
+```
+
+**Patch from plugin scripts** using `oc patch --type=merge`:
+
+```bash
+oc patch secret rhdh-secrets -n "${NAMESPACE}" --type=merge -p \
+  "$(jq -n \
+    --arg url    "${PLUGIN_URL}" \
+    --arg header "${PLUGIN_AUTH_HEADER}" \
+    '{"stringData":{"PLUGIN_URL":$url,"PLUGIN_AUTH_HEADER":$header}}')"
+```
+
+The Secret is mounted as `extraEnvVarsSecrets` in the Helm value file, so every key becomes an environment variable available to Backstage config substitution via `${VAR}`.
+
+---
+
+## 8. Update `.env.example` (if user-provided values needed)
+
+If the plugin requires values that cannot be auto-discovered from the cluster:
+
+```bash
+# <Plugin Name> Configuration
+PLUGIN_EXTERNAL_VALUE="<PLACEHOLDER>"
+
+# Demo Data Configuration (applies to all plugins with demo data)
+POPULATE_DEMO_DATA=true  # Set to false to skip demo data population
+```
+
+---
+
+## 9. Auth Override Pattern
+
+Guest authentication lives in a **dedicated ConfigMap** (`app-config-guest-auth`) that is only mounted into RHDH when no other auth provider is active. The file `config/app-config-guest-auth.yaml` contains the full guest auth block:
+
+```yaml
+auth:
+  environment: development
+  providers:
+    guest:
+      development:
+        userEntityRef: user:default/guest
+        dangerouslyAllowOutsideDevelopment: true
+signInPage: guest
+```
+
+`config/app-config-rhdh.yaml` contains **only** `auth.session.secret` — no guest provider or `signInPage` key.
+
+### IS_AUTH_ENABLED Contract
+
+The shell variable `IS_AUTH_ENABLED` controls whether the guest auth ConfigMap is mounted:
+
+- `deploy.sh` initialises it to `false` before any plugin scripts run.
+- **Any auth provider plugin MUST export `IS_AUTH_ENABLED=true`** from its setup function once it has successfully configured the auth provider. The Keycloak plugin sets this inside `config_secrets_for_keycloak_plugins`.
+- After all plugin scripts finish, `deploy.sh` checks the value:
+  - If `false` → sets `GUEST_AUTH_CONFIG_MAP_ENTRY` to the ConfigMap entry string; the Helm path appends `extraAppConfig[1]` and the Operator path injects the entry via `envsubst`.
+  - If `true` → `GUEST_AUTH_CONFIG_MAP_ENTRY` is empty; guest auth is excluded.
+
+### Helm path
+
+```bash
+if [[ "${IS_AUTH_ENABLED:-false}" != "true" ]]; then
+    HELM_ARGS+=(
+        --set "upstream.backstage.extraAppConfig[1].configMapRef=app-config-guest-auth"
+        --set "upstream.backstage.extraAppConfig[1].filename=app-config-guest-auth.yaml"
+    )
+fi
+```
+
+### Operator path
+
+`operator/subscription.yaml` contains `${GUEST_AUTH_CONFIG_MAP_ENTRY}` in the `appConfig.configMaps` list. `operator/deploy.sh` runs `envsubst` over the file before applying it, so the entry is either present or an empty line depending on the flag.
+
+---
+
+## 10. Readiness Polling Convention
+
+All readiness polling in plugin scripts uses a `SECONDS`-based loop with configurable `TIMEOUT` (default 300s) and `INTERVAL` (default 15s):
+
+```bash
+SECONDS=0
+while true; do
+  READY=$(oc get deployment <name> --namespace="${NAMESPACE}" \
+    -o jsonpath='{.status.readyReplicas}' 2>/dev/null)
+
+  [[ "${READY:-0}" -ge 1 ]] && break
+
+  if [[ $SECONDS -ge ${TIMEOUT:-300} ]]; then
+    echo "Warning: Timeout waiting for <plugin> to become ready — continuing anyway."
+    break
+  fi
+
+  echo "<plugin> not ready yet. Retrying in ${INTERVAL:-15}s..."
+  sleep "${INTERVAL:-15}"
+done
+```
+
+**Timeouts are warnings, not hard failures.** The script always continues so that partial deployments do not abort entirely. This is intentional — never `exit 1` on a readiness timeout.
+
+---
+
+## Files to Generate Checklist
+
+When scaffolding a new plugin, create/update these files:
+
+- [ ] `docs/<plugin-name>.md` — Documentation
+- [ ] `scripts/plugins/config-<plugin-name>-plugin.sh` — Configuration script
+- [ ] `resources/<plugin-name>/dynamic-plugins.yaml` — Bare YAML list for `_append_plugin_dynamic_config`
+- [ ] `resources/<plugin-name>/populate-demo-data-job.yaml` — Demo data job (REQUIRED for service-backed plugins)
+- [ ] `resources/<plugin-name>/` — Any additional manifests (ConfigMaps, Secrets as templates, etc.)
+- [ ] `resources/operators/<plugin>-subscription.yaml` — Only if operator is unavoidable
+- [ ] `scripts/config-plugins.sh` — Add to `CATEGORY_SETUP_FUNCTIONS` and `CATEGORY_TEARDOWN_FUNCTIONS`
+- [ ] `scripts/setup-resources.sh` — Add new secret keys to initial `oc create secret` call
+- [ ] `.env.example` — Add user-provided variables if needed
+- [ ] `resources/catalog-entities/components.yaml` — Add Component entities for the plugin's service
+- [ ] `resources/catalog-entities/operators.yaml` or `resources.yaml` — Add Resource entities (if deploying operators/CRs)
+- [ ] Ensure `backstage.io/kubernetes-id` in catalog entities matches labels in `apply_<plugin>_labels()`
+- [ ] Define proper `dependsOn`/`dependencyOf` relationships in catalog entities
+- [ ] **Verify plugin annotations are correct** (always check plugin's official documentation)
+- [ ] Ensure `deploy_<plugin>` returns immediately with no polling
+- [ ] Ensure `run_<plugin>_initial_scan` is fire-and-forget (no `oc wait`)
+- [ ] Ensure `uninstall_<plugin>` deletes PVCs explicitly for any StatefulSet/PVC resources
+- [ ] If adding an auth provider plugin, export `IS_AUTH_ENABLED=true` once auth is successfully configured
+- [ ] Test demo data job completes successfully in a clean environment
+- [ ] Test that catalog entities appear in RHDH catalog
+- [ ] Test that plugin UI displays data with correct annotations
+
+---
+
+## Example: Adding Support for "SonarQube" Plugin
+
+If asked to add SonarQube plugin support:
+
+1. Create `docs/sonarqube.md` using the template
+2. Create `scripts/plugins/config-sonarqube-plugin.sh`:
+   - `deploy_sonarqube` — `helm upgrade --install sonarqube sonarqubeofficial/sonarqube ...` + create Route
+   - `config_secrets_for_sonarqube_plugins` — poll for readiness, extract token, patch `rhdh-secrets`, call `_append_plugin_dynamic_config`
+   - `apply_sonarqube_labels` — label pods/deployments/services with `backstage.io/kubernetes-id=sonarqube`
+   - `run_sonarqube_initial_scan` — submit job to create sample projects (fire-and-forget)
+   - `uninstall_sonarqube` — `helm uninstall`, delete Route, delete PVCs
+3. Create `resources/sonarqube/dynamic-plugins.yaml` as a bare list with proxy config targeting `https://${SONARQUBE_URL}`
+4. Create `resources/sonarqube/populate-demo-data-job.yaml` to create sample SonarQube projects via API
+5. Update `scripts/config-plugins.sh`:
+
+   ```bash
+   [SONARQUBE]="deploy_sonarqube config_secrets_for_sonarqube_plugins apply_sonarqube_labels run_sonarqube_initial_scan"
+   [SONARQUBE]="uninstall_sonarqube"
+   ```
+
+6. Add `SONARQUBE_URL` and `SONARQUBE_TOKEN` to `setup-resources.sh` initial secret creation
+7. Add Component entities to `resources/catalog-entities/components.yaml` with SonarQube annotations (`sonarqube.org/project-key`, etc.)
+8. Verify annotations against SonarQube plugin documentation before finalizing
