@@ -162,3 +162,30 @@ data:
       owner: group:default/cluster-admins
       dependsOn:
         - resource:default/keycloak
+    ---
+    # Demo entity: a sample plugin doc component showing how teams document services
+    apiVersion: backstage.io/v1alpha1
+    kind: Component
+    metadata:
+      name: techdocs-sample-service
+      title: Sample Documented Service
+      description: |
+        Example component that demonstrates how the TechDocs plugin renders
+        documentation for a catalog entity. The docs tab on this entity will display
+        any Markdown content built with MkDocs and published to MinIO.
+      annotations:
+        backstage.io/techdocs-ref: dir:.
+        backstage.io/kubernetes-id: developer-hub
+      tags:
+        - demo
+        - techdocs
+      links:
+        - url: https://backstage.io/docs/features/techdocs/
+          title: TechDocs Documentation
+          icon: docs
+    spec:
+      type: service
+      lifecycle: experimental
+      owner: group:default/avengers
+      dependsOn:
+        - resource:default/minio-object-storage

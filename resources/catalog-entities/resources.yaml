@@ -18,5 +18,28 @@ data:
       type: object-storage
       system: integrations
       lifecycle: production
-      owner: avengers
+      owner: group:default/avengers
     ---
+    # Demo entity: MinIO object storage (shared between TechDocs and 3scale)
+    apiVersion: backstage.io/v1alpha1
+    kind: Resource
+    metadata:
+      name: minio-object-storage
+      title: MinIO Object Storage
+      description: |
+        S3-compatible object storage used as a shared backend. When TechDocs is
+        enabled it stores pre-built documentation here. When 3scale is also enabled
+        both plugins share the same MinIO instance to conserve cluster resources.
+      annotations:
+        backstage.io/kubernetes-id: minio
+      tags:
+        - demo
+        - minio
+        - object-storage
+        - techdocs
+    spec:
+      type: object-storage
+      lifecycle: production
+      owner: group:default/x-men
+      dependencyOf:
+        - component:default/rhdh-test-instance

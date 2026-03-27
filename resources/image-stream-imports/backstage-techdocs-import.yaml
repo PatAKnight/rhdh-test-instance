@@ -1,0 +1,22 @@
+apiVersion: image.openshift.io/v1
+kind: ImageStreamImport
+metadata:
+  name: internal-backstage-techdocs
+spec:
+  import: true
+  images:
+    - from:
+        kind: DockerImage
+        name: spotify/techdocs:v1.2.8
+      to:
+        name: latest
+      importPolicy:
+        insecure: false
+---
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: internal-backstage-techdocs
+spec:
+  lookupPolicy:
+    local: true

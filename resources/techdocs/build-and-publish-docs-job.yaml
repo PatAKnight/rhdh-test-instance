@@ -1,0 +1,106 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: techdocs-build-and-publish
+  labels:
+    backstage.io/kubernetes-id: developer-hub
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels:
+        app: techdocs-build-and-publish
+    spec:
+      restartPolicy: OnFailure
+      initContainers:
+        # Clone the repo so we have the docs source available.
+        # Uses internal-alpine-git (alpine/git) which bundles git — no apk install needed.
+        - name: clone-repo
+          image: internal-alpine-git:latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -c
+            - |
+              git clone --depth 1 --branch ${TECHDOCS_REPO_BRANCH} ${TECHDOCS_REPO_URL} /workspace/repo
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+      containers:
+        - name: build-and-publish
+          # techdocs-cli bundles mkdocs + techdocs-core plugin + publish support
+          image: internal-backstage-techdocs:latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -e
+              cd /workspace/repo
+
+              echo "=== Building TechDocs ==="
+              npx @techdocs/cli generate --source-dir . --output-dir /workspace/site
+
+              echo "=== Publishing to MinIO (S3-compatible) ==="
+              npx @techdocs/cli publish \
+                --publisher-type awsS3 \
+                --storage-name "${TECHDOCS_S3_BUCKET_NAME}" \
+                --entity default/Component/rhdh-test-instance \
+                --directory /workspace/site \
+                --awsEndpoint "${TECHDOCS_S3_ENDPOINT}" \
+                --awsS3ForcePathStyle \
+                --awsRegion "${TECHDOCS_S3_REGION}"
+
+              echo "=== Done! ==="
+          resources:
+            requests:
+              cpu: 200m
+              memory: 512Mi
+            limits:
+              cpu: 1000m
+              memory: 1Gi
+          env:
+            - name: TECHDOCS_S3_BUCKET_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: rhdh-secrets
+                  key: TECHDOCS_S3_BUCKET_NAME
+            - name: TECHDOCS_S3_ENDPOINT
+              valueFrom:
+                secretKeyRef:
+                  name: rhdh-secrets
+                  key: TECHDOCS_S3_ENDPOINT
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: rhdh-secrets
+                  key: TECHDOCS_S3_ACCESS_KEY_ID
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: rhdh-secrets
+                  key: TECHDOCS_S3_SECRET_ACCESS_KEY
+            - name: TECHDOCS_S3_REGION
+              valueFrom:
+                secretKeyRef:
+                  name: rhdh-secrets
+                  key: TECHDOCS_S3_REGION
+            - name: AWS_REGION
+              valueFrom:
+                secretKeyRef:
+                  name: rhdh-secrets
+                  key: TECHDOCS_S3_REGION
+          volumeMounts:
+            - name: workspace
+              mountPath: /workspace
+      volumes:
+        - name: workspace
+          emptyDir: {}

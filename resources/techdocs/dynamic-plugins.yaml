@@ -1,0 +1,69 @@
+- package: ./dynamic-plugins/dist/backstage-plugin-techdocs
+  disabled: false
+  pluginConfig:
+    dynamicPlugins:
+      frontend:
+        backstage.plugin-techdocs:
+          routeBindings:
+            targets:
+              - importName: techdocsPlugin
+            bindings:
+              - bindTarget: catalogPlugin.externalRoutes
+                bindMap:
+                  viewTechDoc: techdocsPlugin.routes.docRoot
+              - bindTarget: scaffolderPlugin.externalRoutes
+                bindMap:
+                  viewTechDoc: techdocsPlugin.routes.docRoot
+          dynamicRoutes:
+            - path: /docs
+              importName: TechDocsIndexPage
+              menuItem:
+                icon: docs
+                text: Docs
+                textKey: menuItem.docs
+            - path: /docs/:namespace/:kind/:name/*
+              importName: TechDocsReaderPage
+          mountPoints:
+            - mountPoint: entity.page.docs/cards
+              importName: EntityTechdocsContent
+              config:
+                layout:
+                  gridColumn: 1 / -1
+                if:
+                  allOf:
+                    - isTechDocsAvailable
+            - mountPoint: search.page.results
+              importName: TechDocsSearchResultListItem
+            - mountPoint: search.page.filters
+              importName: TechdocsSearchFilter
+            - mountPoint: search.page.types
+              importName: techdocsSearchType
+              config:
+                props:
+                  name: Documentation
+                  icon: docs
+- package: ./dynamic-plugins/dist/backstage-plugin-techdocs-backend-dynamic
+  disabled: false
+  pluginConfig:
+    techdocs:
+      builder: external
+      generator:
+        runIn: local
+      publisher:
+        type: awsS3
+        awsS3:
+          bucketName: ${TECHDOCS_S3_BUCKET_NAME}
+          endpoint: ${TECHDOCS_S3_ENDPOINT}
+          s3ForcePathStyle: true
+          region: ${TECHDOCS_S3_REGION}
+          credentials:
+            accessKeyId: ${TECHDOCS_S3_ACCESS_KEY_ID}
+            secretAccessKey: ${TECHDOCS_S3_SECRET_ACCESS_KEY}
+- package: ./dynamic-plugins/dist/backstage-plugin-techdocs-module-addons-contrib
+  disabled: false
+  pluginConfig:
+    dynamicPlugins:
+      frontend:
+        backstage.plugin-techdocs-module-addons-contrib:
+          techdocsAddons:
+            - importName: ReportIssue

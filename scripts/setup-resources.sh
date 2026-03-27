@@ -62,6 +62,11 @@ create_rhdh_secrets() {
       --from-literal=KEYCLOAK_CLIENT_SECRET="${KEYCLOAK_CLIENT_SECRET:-}" \
       --from-literal=LIGHTHOUSE_URL="${LIGHTHOUSE_URL:-}" \
       --from-literal=LIGHTHOUSE_SVC_URL="${LIGHTHOUSE_SVC_URL:-}" \
+      --from-literal=TECHDOCS_S3_BUCKET_NAME="" \
+      --from-literal=TECHDOCS_S3_ENDPOINT="" \
+      --from-literal=TECHDOCS_S3_ACCESS_KEY_ID="" \
+      --from-literal=TECHDOCS_S3_SECRET_ACCESS_KEY="" \
+      --from-literal=TECHDOCS_S3_REGION="" \
       --namespace="${NAMESPACE}"
 
     echo "rhdh-secrets created!"
@@ -109,10 +114,16 @@ apply_rhdh_configmaps() {
   echo ""
   echo "Applying RHDH ConfigMaps..."
 
-  oc create configmap app-config-rhdh \
-    --from-file="${ROOT_DIR}/config/app-config-rhdh.yaml" \
-    --namespace="${NAMESPACE}" \
-    --dry-run=client -o yaml | oc apply -f - --namespace="${NAMESPACE}"
+  local catalog_repo_owner="${CATALOG_REPO_OWNER:-redhat-developer}"
+  local catalog_repo_branch="${CATALOG_REPO_BRANCH:-main}"
+
+  CATALOG_REPO_OWNER="${catalog_repo_owner}" CATALOG_REPO_BRANCH="${catalog_repo_branch}" \
+    envsubst '${CATALOG_REPO_OWNER} ${CATALOG_REPO_BRANCH}' \
+      < "${ROOT_DIR}/config/app-config-rhdh.yaml" \
+    | oc create configmap app-config-rhdh \
+        --from-file=app-config-rhdh.yaml=/dev/stdin \
+        --namespace="${NAMESPACE}" \
+        --dry-run=client -o yaml | oc apply -f - --namespace="${NAMESPACE}"
 
   oc create configmap app-config-guest-auth \
     --from-file="${ROOT_DIR}/config/app-config-guest-auth.yaml" \
